@@ -9,6 +9,12 @@
 
     /* Bundler mode */
     "moduleResolution": "Bundler",
+    /* Type-check the shared station with just the Balloons dependencies installed. */
+    "typeRoots": ["./node_modules/@types"],
+    "paths": {
+      "@counter/*": ["../counter/frontend/src/*"],
+      "react-i18next": ["./node_modules/react-i18next"]
+    },
     "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "moduleDetection": "force",

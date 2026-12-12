@@ -1,0 +1,55 @@
+:root {
+  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  color: #182121;
+  background: #edf0ed;
+  -webkit-font-smoothing: antialiased;
+}
+body { margin: 0; }
+#root {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  box-sizing: border-box;
+  padding: clamp(.6rem, 2vw, 1.75rem);
+}
+button { font: inherit; font-weight: 500; cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #398d74; outline-offset: 2px; }
+.account {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  width: min(100%, 68rem);
+  margin-bottom: .6rem;
+  font-size: .95rem;
+}
+.account strong, .login strong { color: #186550; }
+.account strong { margin-inline-end: auto; }
+.account span { color: #4a5a5a; overflow-wrap: anywhere; }
+.account button { border: 0; background: transparent; color: #186550; padding: .55rem .25rem; }
+.account button:hover { text-decoration: underline; }
+.login {
+  margin-block: auto;
+  box-sizing: border-box;
+  width: min(100%, 25rem);
+  padding: clamp(1.25rem, 5vw, 2.5rem);
+  background: #f8f9f7;
+  border: 1px solid #cbd2cf;
+  border-radius: 1.2rem;
+}
+.login h1 { font-size: 1.65rem; margin: .35rem 0 1.5rem; }
+.login form, .login label { display: grid; gap: 1rem; }
+.login label { gap: .3rem; }
+.login input, .login button {
+  font: inherit;
+  min-width: 0;
+  padding: .65rem .8rem;
+  border: 1px solid #a1b4ab;
+  border-radius: .55rem;
+}
+.login button { margin-top: .5rem; color: white; background: #186550; border-color: transparent; font-weight: 650; }
+.login button:hover:not(:disabled) { background: #104939; }
+.login [role=alert] { color: #983b19; }

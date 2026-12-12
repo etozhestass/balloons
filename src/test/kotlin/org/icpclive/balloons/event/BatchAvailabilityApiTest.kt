@@ -12,13 +12,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.icpclive.balloons.Api
+import org.icpclive.balloons.SYNC_TOKEN
 import org.icpclive.balloons.admin.Role
 import org.icpclive.balloons.apiTest
-import org.icpclive.balloons.inflation.InflationCommand
-import org.icpclive.balloons.inflation.InflationView
+import org.icpclive.balloons.inflation.InflationPalette
 import org.icpclive.balloons.json
 import org.icpclive.balloons.next
 import org.icpclive.balloons.text
+import org.icpclive.counter.InflationCommand
+import org.icpclive.counter.InflationView
+import org.icpclive.counter.contract.SYNC_PATH
+import org.icpclive.counter.contract.SupplySnapshot
+import org.icpclive.counter.contract.SyncRequest
+import org.icpclive.counter.contract.SyncResponse
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -32,6 +38,22 @@ import kotlin.time.Duration.Companion.seconds
 class BatchAvailabilityApiTest {
     @TempDir lateinit var directory: Path
     private val availability = "/api/batches/availability"
+
+    private val hello = SyncRequest("test", InflationPalette.load().version, demo = true)
+    private val red = "#94161b"
+
+    private fun enableCounter() = directory.resolve("counter.json").writeText("""{"sessionId":"test"}""")
+
+    private suspend fun Api.sync(request: SyncRequest = hello): SyncResponse {
+        val reply = post(SYNC_PATH, Json.encodeToString(request), SYNC_TOKEN)
+        assertEquals(HttpStatusCode.OK, reply.status)
+        return Json.decodeFromJsonElement(SyncResponse.serializer(), reply.json())
+    }
+
+    private suspend fun Api.stock(
+        count: Long,
+        revision: Long = 1,
+    ) = hello.copy(generation = sync().generation, snapshot = SupplySnapshot(revision, mapOf(red to count), emptyMap()))
 
     private fun replay(): DemoReplay {
         val teams = (1..6).map { Team("team$it", "$it", "Team $it", "spb") }
@@ -56,22 +78,87 @@ class BatchAvailabilityApiTest {
     }
 
     @Test
-    fun `carrier can take available stock then add confirmed production deliver and return`() {
+    fun `embedded production pickup and transit loss share stock and replay reset keeps opening stock`() {
         directory.resolve("inflation.json").writeText("""{"operatorLogin":"operator"}""")
         apiTest(directory, demoReplay = replay()) {
             val operator = db.tokenFor("operator")
             val runner = db.tokenFor("runner")
-            val stationPath = "/api/inflation/${UUID.randomUUID()}"
+            val path = "/api/inflation/${UUID.randomUUID()}"
+            waitForReplay(runner)
 
             suspend fun station(command: InflationCommand): InflationView {
-                val reply = post(stationPath, Json.encodeToString(command), operator)
-                assertEquals(HttpStatusCode.OK, reply.status)
-                return Json.decodeFromJsonElement(InflationView.serializer(), reply.json())
+                val result = post(path, Json.encodeToString(command), operator)
+                assertEquals(HttpStatusCode.OK, result.status)
+                return Json.decodeFromJsonElement(InflationView.serializer(), result.json())
             }
+
+            checkAvailable(0, runner)
+            station(InflationCommand("stock", color = red, expected = 0, quantity = 1))
+            val batch = station(InflationCommand("resume")).active.single()
+            assertEquals(5, batch.planned)
+            checkAvailable(1, runner)
+            val ready = station(InflationCommand("finish", batchId = batch.id, quantity = 1))
+            checkAvailable(2, runner)
+            assertEquals(HttpStatusCode.NoContent, post("/api/batches", """{"hall":"spb","count":5}""", runner).status)
+            val undo = InflationCommand("undo", batchId = batch.id)
+            assertEquals(HttpStatusCode.Conflict, post(path, Json.encodeToString(undo), operator).status)
+            client.webSocket("/api/balloons") {
+                send(runner)
+                val state = Json.decodeFromString<State>((incoming.next() as Frame.Text).readText())
+                val item = state.balloons.values.first { it.takenBy == "runner" }
+                val loss = """{"runId":"${item.runId}","pickupId":"${assertNotNull(item.pickupId)}"}"""
+                assertEquals(HttpStatusCode.NoContent, post("/api/balloons/loss", loss, runner).status)
+            }
+            val status = station(InflationCommand("sync"))
+            val row = status.colors.single { it.color == red }
+            assertEquals(0L, row.free)
+            assertEquals(1L, row.lost)
+            assertEquals(5, row.liveNeeded)
+            checkAvailable(0, runner)
+
+            val generation = get("/api/demo-replay", runner).json()["generation"].text
+            assertEquals(HttpStatusCode.OK, post("/api/demo-replay/$generation/restart", "{}", runner).status)
+            waitForReplay(runner)
+            checkAvailable(1, runner)
+            val fresh = station(InflationCommand("sync"))
+            assertEquals(ready.number, fresh.number)
+            assertEquals(0L, fresh.colors.single { it.color == red }.lost)
+        }
+    }
+
+    @Test
+    fun `embedded correction and concurrent pickup cannot both spend the last balloon`() {
+        directory.resolve("inflation.json").writeText("""{"operatorLogin":"operator"}""")
+        apiTest(directory, demoReplay = replay()) {
+            val operator = db.tokenFor("operator")
+            val runner = db.tokenFor("runner")
+            val path = "/api/inflation/${UUID.randomUUID()}"
+            waitForReplay(runner)
+            val opening = InflationCommand("stock", color = red, expected = 0, quantity = 1)
+            assertEquals(HttpStatusCode.OK, post(path, Json.encodeToString(opening), operator).status)
+            coroutineScope {
+                val pickup = async { post("/api/batches", """{"hall":"spb","count":1}""", runner).status }
+                val correction = async { post(path, Json.encodeToString(opening.copy(expected = 1, quantity = 0)), operator).status }
+                val removed = correction.await()
+                if (removed == HttpStatusCode.OK) {
+                    assertEquals(HttpStatusCode.Conflict, pickup.await())
+                } else {
+                    assertEquals(HttpStatusCode.Conflict, removed)
+                    assertEquals(HttpStatusCode.NoContent, pickup.await())
+                }
+            }
+            checkAvailable(0, runner)
+        }
+    }
+
+    @Test
+    fun `carrier can take available stock then add confirmed production deliver and return`() {
+        enableCounter()
+        apiTest(directory, demoReplay = replay()) {
+            val runner = db.tokenFor("runner")
             waitForReplay(runner)
             checkAvailable(0, runner)
-            station(InflationCommand("stock", color = "#ff0000", expected = 0, quantity = 3))
-            val inflating = station(InflationCommand("resume")).active.single()
+            sync(stock(3))
             checkAvailable(3, runner)
             assertEquals(HttpStatusCode.NoContent, post("/api/batches", """{"hall":"spb","count":5}""", runner).status)
             checkAvailable(0, runner)
@@ -82,7 +169,7 @@ class BatchAvailabilityApiTest {
                 val taken = state.balloons.values.filter { it.takenBy == "runner" }
                 assertEquals(3, taken.size)
                 val batchId = assertNotNull(taken.map { it.batchId }.distinct().single())
-                station(InflationCommand("finish", batchId = inflating.id, quantity = 1))
+                sync(stock(4, revision = 2))
                 checkAvailable(1, runner)
                 val noHall = """{"count":1,"hall":null,"batchId":"$batchId","expectedSize":3}"""
                 assertEquals(HttpStatusCode.BadRequest, post("/api/batches", noHall, runner).status)
@@ -116,12 +203,10 @@ class BatchAvailabilityApiTest {
 
     @Test
     fun `losing one of five releases the request without returning the missing unit to stock`() {
-        directory.resolve("inflation.json").writeText("""{"operatorLogins":["one","two"]}""")
+        enableCounter()
         apiTest(directory, demoReplay = replay()) {
-            val operator = db.tokenFor("one")
             val runner = db.tokenFor("runner")
             val other = db.tokenFor("other")
-            val station = "/api/inflation/${UUID.randomUUID()}"
             val loss = "/api/balloons/loss"
             waitForReplay(runner)
 
@@ -135,8 +220,8 @@ class BatchAvailabilityApiTest {
                 return result
             }
 
-            val opening = """{"type":"stock","color":"#FE0000","expected":0,"quantity":5}"""
-            assertEquals(HttpStatusCode.OK, post(station, opening, operator).status)
+            val opening = stock(5)
+            sync(opening)
             val pickup = """{"count":5,"hall":"spb"}"""
             assertEquals(HttpStatusCode.NoContent, post("/api/batches", pickup, runner).status)
             val held = carried()
@@ -152,11 +237,13 @@ class BatchAvailabilityApiTest {
             assertEquals(4, carried().size)
             checkAvailable(0, runner)
             assertEquals(HttpStatusCode.Conflict, post("/api/batches/$batch/deliver", staleBody, runner).status)
-            val response = post(station, """{"type":"sync"}""", db.tokenFor("two"))
-            val red = Json.decodeFromJsonElement(InflationView.serializer(), response.json()).colors.single { it.lost == 1L }
-            assertEquals(0L, red.free)
-            assertEquals(2, red.remaining)
-            assertEquals(5, red.stock)
+            val demand = sync(opening).demand
+            assertEquals(1L, demand.transitLost[red])
+            assertEquals(4, demand.issued[red])
+            assertEquals(2, demand.pendingMs[red]?.size)
+            val correction = stock(4, revision = 2)
+            val writeOff = correction.snapshot!!.copy(operationId = UUID.randomUUID().toString())
+            assertEquals(false, sync(correction.copy(snapshot = writeOff)).operationAccepted)
             assertEquals(HttpStatusCode.NoContent, post("/api/batches/$batch/return", "{}", runner).status)
             checkAvailable(4, runner)
             assertEquals(HttpStatusCode.NoContent, post("/api/batches", pickup, runner).status)
@@ -168,21 +255,74 @@ class BatchAvailabilityApiTest {
 
     @Test
     fun `two carriers compete for one physical balloon`() {
-        directory.resolve("inflation.json").writeText("""{"operatorLogin":"operator"}""")
+        enableCounter()
         apiTest(directory, demoReplay = replay()) {
             val runners = listOf(db.tokenFor("alice"), db.tokenFor("bob"))
             waitForReplay(runners.first())
-            val response =
-                post(
-                    "/api/inflation/${UUID.randomUUID()}",
-                    """{"type":"stock","color":"#ff0000","expected":0,"quantity":1}""",
-                    db.tokenFor("operator"),
-                )
-            assertEquals(HttpStatusCode.OK, response.status)
+            sync(stock(1))
             val body = """{"hall":"spb","count":1}"""
             val results = coroutineScope { runners.map { async { post("/api/batches", body, it).status } }.awaitAll() }
             assertEquals(setOf(HttpStatusCode.NoContent, HttpStatusCode.Conflict), results.toSet())
             checkAvailable(0, runners.first())
+        }
+    }
+
+    @Test
+    fun `correction and concurrent pickup cannot both spend the last balloon`() {
+        enableCounter()
+        apiTest(directory, demoReplay = replay()) {
+            val runner = db.tokenFor("runner")
+            waitForReplay(runner)
+            val initial = stock(1)
+            sync(initial)
+            val remove = initial.copy(snapshot = SupplySnapshot(2, emptyMap(), emptyMap(), UUID.randomUUID().toString()))
+            coroutineScope {
+                val pickup = async { post("/api/batches", """{"hall":"spb","count":1}""", runner).status }
+                val correction = async { sync(remove) }
+                val decision = assertNotNull(correction.await().operationAccepted)
+                assertEquals(if (decision) HttpStatusCode.Conflict else HttpStatusCode.NoContent, pickup.await())
+                assertEquals(decision, sync(remove).operationAccepted)
+            }
+            checkAvailable(0, runner)
+        }
+    }
+
+    @Test
+    fun `sync is restricted to the configured service and active replay generation`() {
+        enableCounter()
+        apiTest(directory, demoReplay = replay()) {
+            val runner = db.tokenFor("runner")
+            waitForReplay(runner)
+            val initial = stock(3)
+            val body = Json.encodeToString(initial)
+            assertEquals(HttpStatusCode.Unauthorized, post(SYNC_PATH, body).status)
+            assertEquals(HttpStatusCode.Unauthorized, post(SYNC_PATH, body, runner).status)
+            assertEquals(HttpStatusCode.BadRequest, post(SYNC_PATH, "{}", SYNC_TOKEN).status)
+            assertEquals(HttpStatusCode.NotFound, post("/api/inflation/${UUID.randomUUID()}", "{}", runner).status)
+            assertEquals("false", get("/api/info", runner).json()["canInflate"].text)
+            val invalid = initial.copy(snapshot = SupplySnapshot(1, mapOf(red to -1L), emptyMap()))
+            assertEquals(HttpStatusCode.BadRequest, post(SYNC_PATH, Json.encodeToString(invalid), SYNC_TOKEN).status)
+
+            suspend fun conflict(request: SyncRequest) {
+                assertEquals(HttpStatusCode.Conflict, post(SYNC_PATH, Json.encodeToString(request), SYNC_TOKEN).status)
+            }
+            conflict(initial.copy(demo = false))
+            conflict(initial.copy(generation = null))
+            conflict(initial.copy(sessionId = "other"))
+            conflict(initial.copy(paletteVersion = "other"))
+            checkAvailable(0, runner)
+            assertEquals(1L, sync(initial).acceptedRevision)
+            conflict(stock(1))
+            conflict(stock(1, revision = 2))
+            assertEquals(2L, sync(stock(4, revision = 2)).acceptedRevision)
+            conflict(initial)
+            checkAvailable(4, runner)
+            val reset = "/api/demo-replay/${initial.generation}/restart"
+            assertEquals(HttpStatusCode.OK, post(reset, "{}", runner).status)
+            waitForReplay(runner)
+            conflict(initial)
+            assertEquals(0L, sync().acceptedRevision)
+            checkAvailable(0, runner)
         }
     }
 
@@ -200,6 +340,7 @@ class BatchAvailabilityApiTest {
                 assertEquals(HttpStatusCode.BadRequest, post("/api/batches", """{"count":1,"hall":"$hall"}""", runner).status)
             }
             checkAvailable(6, runner)
+            assertEquals(HttpStatusCode.NotFound, post(SYNC_PATH, Json.encodeToString(hello), SYNC_TOKEN).status)
             assertEquals("0", get("$availability?hall=other", runner).json()["count"].text)
         }
 }

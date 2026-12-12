@@ -21,11 +21,14 @@ jobs:
         with:
           node-version: '24.22.2'
           cache: 'pnpm'
-          cache-dependency-path: 'frontend/pnpm-lock.yaml'
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            counter/frontend/pnpm-lock.yaml
 
       - name: Install dependencies
-        working-directory: ./frontend
-        run: pnpm install
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir counter/frontend install --frozen-lockfile
 
       - uses: actions/setup-java@v4
         with:
@@ -57,6 +60,8 @@ jobs:
           files: |
             build/libs/balloons-${{ steps.version.outputs.version }}.jar
             build/artifacts/balloons-${{ steps.version.outputs.version }}.zip
+            counter/build/libs/counter-${{ steps.version.outputs.version }}.jar
+            counter/build/artifacts/counter-${{ steps.version.outputs.version }}.zip
 
 permissions:
   contents: write

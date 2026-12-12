@@ -13,20 +13,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.icpclive.balloons.counter.CounterRepository
+import org.icpclive.balloons.counter.DeliveryStock
+import org.icpclive.balloons.counter.INFLATION_HALL
+import org.icpclive.balloons.counter.StockAtPickup
 import org.icpclive.balloons.db.BalloonRepository
 import org.icpclive.balloons.db.tables.references.BALLOON
 import org.icpclive.balloons.db.tables.references.VOLUNTEER
-import org.icpclive.balloons.inflation.DeliveryStock
-import org.icpclive.balloons.inflation.INFLATION_HALL
 import org.icpclive.balloons.inflation.InflationPalette
-import org.icpclive.balloons.inflation.InflationRepository
-import org.icpclive.balloons.inflation.StockAtPickup
 import org.icpclive.cds.ContestUpdate
 import org.icpclive.cds.InfoUpdate
 import org.icpclive.cds.RunUpdate
 import org.icpclive.cds.api.ContestInfo
 import org.icpclive.cds.api.RunInfo
 import org.icpclive.cds.api.RunResult
+import org.icpclive.cds.util.getLogger
+import org.icpclive.counter.InflationCommand
+import org.icpclive.counter.InflationView
+import org.icpclive.counter.contract.SyncRequest
+import org.icpclive.counter.contract.SyncResponse
 import java.util.UUID
 
 class EventStream(
@@ -35,13 +40,11 @@ class EventStream(
     seats: List<Seat> = emptyList(),
     private val rest: CdsRest? = null,
     val demoReplay: DemoReplay? = null,
-    private val inflation: InflationRepository? = null,
+    private val counter: CounterRepository? = null,
     private val palette: InflationPalette = InflationPalette.load(),
 ) {
     private val seats = demoReplay?.contest?.seats ?: seats.withRows()
     private val awards = rest?.let { AwardResults() }
-    private var feedContest = Contest("", emptyList(), emptyList(), loaded = false)
-    private var colors = emptyMap<String, String>()
 
     // We maintain current [state] of the contest, and [eventFlow] with updates to that state.
     // When new subscriber arrives, they receive state at the time of connection, and all subsequent updates.
@@ -50,24 +53,33 @@ class EventStream(
     // You should never emit manually to [eventFlow] or update [state]. Always use [publish] while holding [mutex],
     // and hold it across the whole read-DB-write sequence so a slower command can't publish a stale snapshot.
     @Volatile
-    private var state: State = State(feedContest, emptyMap())
+    private var state: State = State(Contest("", emptyList(), emptyList(), loaded = false), emptyMap())
     private val eventFlow = MutableSharedFlow<Pair<State, Event?>>(replay = 1, extraBufferCapacity = Int.MAX_VALUE)
 
     private val mutex = Mutex()
 
     fun snapshot(): State = state
 
-    // Station changes and carrier reservations must see one another in the same order, including during a replay reset.
-    suspend fun <T> withContestState(action: suspend (State) -> T): T = mutex.withLock { action(state) }
+    val counterEnabled: Boolean get() = counter != null
+
+    // Serialize stock corrections with pickups, returns, losses and demo resets. No HTTP I/O under the lock.
+    internal suspend fun syncCounter(request: SyncRequest): SyncResponse =
+        mutex.withLock { checkNotNull(counter).sync(state, demoReplay?.status()?.generation, request) }
+
+    internal suspend fun inflation(
+        station: String,
+        command: InflationCommand,
+    ): InflationView = mutex.withLock { checkNotNull(counter).inflation(state, station, command) }
 
     suspend fun restartReplay(expectedGeneration: String? = null): ReplayStatus? =
         mutex.withLock {
             val replay = checkNotNull(demoReplay)
             if (expectedGeneration != null && expectedGeneration != replay.status().generation) return@withLock null
             withContext(NonCancellable) {
-                balloonRepository.truncate(keepStationSettings = true)
+                balloonRepository.truncate(replay = true)
                 replay.restart()
                 state = State(replay.contest.withBalloonColors(palette), emptyMap())
+                if (counter != null) state.contest.problems.forEach { palette.reportColor(it) }
                 publish(Reload)
                 replay.status()
             }
@@ -210,13 +222,9 @@ class EventStream(
     private suspend fun activeOrNewBatch(volunteerId: Long): String =
         balloonRepository.activeBatchId(volunteerId) ?: UUID.randomUUID().toString()
 
-    private suspend fun stockFor(
-        hall: String,
-        includeQueue: Boolean,
-    ): DeliveryStock? = if (hall == INFLATION_HALL) inflation?.deliveryStock(state, palette, includeQueue) else null
+    private suspend fun stockFor(hall: String): DeliveryStock? = if (hall == INFLATION_HALL) counter?.deliveryStock(state) else null
 
-    suspend fun batchAvailability(hall: String): BatchAvailability =
-        mutex.withLock { state.batchAvailability(hall, stockFor(hall, includeQueue = false)) }
+    suspend fun batchAvailability(hall: String): BatchAvailability = mutex.withLock { state.batchAvailability(hall, stockFor(hall)) }
 
     // The same number of stops may hide a replacement, even a new pickup of the very same run.
     private fun List<Balloon>.matches(expected: Map<String, String?>?): Boolean =
@@ -236,7 +244,7 @@ class EventStream(
             val active = state.balloons.values.filter { it.batchId != null && it.takenBy == login && !it.delivered }
             if (count <= 0 || active.size != expectedSize || active.firstOrNull()?.batchId != batchId) return false
             if (!active.matches(expectedItems)) return false
-            val balloons = state.selectBatch(count, hall, active, stockFor(hall, includeQueue = true))
+            val balloons = state.selectBatch(count, hall, active, stockFor(hall))
             changeBatch(balloons, volunteerId, login, batchId ?: activeOrNewBatch(volunteerId), deliver = false)
         }
 
@@ -247,9 +255,9 @@ class EventStream(
     ): Boolean =
         mutex.withLock {
             val balloon = state.balloons[runId] ?: return false
-            if (inflation == null || balloon.pickupId != pickupId || balloon.delivered || balloon.isFTS) return false
+            if (counter == null || balloon.pickupId != pickupId || balloon.delivered || balloon.isFTS) return false
             withContext(NonCancellable) {
-                if (!inflation.loseInTransit(balloon, volunteerId, UUID.fromString(pickupId))) return@withContext false
+                if (!counter.loseInTransit(balloon, volunteerId, UUID.fromString(pickupId))) return@withContext false
                 publishDelivery(balloon.copy(takenBy = null, batchId = null, pickupId = null))
                 true
             }
@@ -315,7 +323,7 @@ class EventStream(
             }
             for (balloon in balloons) {
                 val pickupId =
-                    if (!deliver && inflation != null && stockAtPickup(balloon)?.color != null) UUID.randomUUID().toString() else null
+                    if (!deliver && counter != null && stockAtPickup(balloon)?.color != null) UUID.randomUUID().toString() else null
                 publish(BalloonUpdated(balloon.copy(takenBy = login, batchId = batchId, delivered = deliver, pickupId = pickupId)))
             }
             true
@@ -323,31 +331,55 @@ class EventStream(
 
     private suspend fun processContestInfo(contestInfo: ContestInfo) =
         mutex.withLock {
-            feedContest = Contest(contestInfo).copy(seats = seats)
-            publishContest()
+            publishContest(Contest(contestInfo).copy(seats = seats))
             awards?.let {
                 it.setContest(contestInfo)
                 reconcile(it, it.recoveredKeys)
             }
         }
 
-    internal suspend fun updateColors(next: Map<String, String>) =
-        mutex.withLock {
-            if (colors == next) return@withLock
-            colors = next
-            publishContest()
-        }
+    private val reported = mutableSetOf<Pair<String, String>>()
 
-    private suspend fun publishContest() {
-        val problems =
-            feedContest.problems.map { problem ->
-                colors[problem.id]?.let { problem.copy(color = it) } ?: problem
+    private fun InflationPalette.reportColor(problem: Problem) {
+        val color = problem.color ?: return
+        val key = key(color)
+        if ((key == null || key !in colors) && reported.add(problem.id to (key ?: color))) {
+            if (key == null) {
+                logger.warning { "Problem ${problem.id} has invalid balloon color '$color'. Waiting for a valid RGB value." }
+            } else {
+                logger.warning {
+                    "Problem ${problem.id} uses unknown color $key. Keeping separate stock until configured in inflation-colors.json."
+                }
             }
-        val contest = if (problems == feedContest.problems) feedContest else feedContest.copy(problems = problems)
+        }
+    }
+
+    private suspend fun publishContest(contest: Contest) {
         val next = if (contest.loaded) contest.withBalloonColors(palette) else contest
-        if (next != state.contest) {
-            if (inflation != null) next.problems.forEach { palette.problemKey(it) }
+        if (next == state.contest) return
+        if (counter != null) next.problems.forEach { palette.reportColor(it) }
+
+        // A volunteer may take an uncolored request manually. Pin its first known physical
+        // color, including deliveries no longer present in the feed after a rejudge.
+        val previous = state.contest.problems.associate { it.id to palette.key(it.color) }
+        val pickups = mutableMapOf<String, Balloon>()
+        for (problem in next.problems) {
+            val color = palette.key(problem.color) ?: continue
+            if (previous[problem.id] == color) continue
+            val teams = balloonRepository.assignMissingColor(problem.id, color)
+            if (counter == null || teams.isEmpty()) continue
+            for (balloon in state.balloons.values) {
+                if (balloon.problemId == problem.id && balloon.teamId in teams &&
+                    !balloon.isFTS && balloon.takenBy != null && !balloon.delivered && balloon.pickupId == null
+                ) {
+                    pickups[balloon.runId] = balloon.copy(pickupId = UUID.randomUUID().toString())
+                }
+            }
+        }
+        if (pickups.isEmpty()) {
             publish(ContestUpdated(next))
+        } else {
+            publish(state.copy(contest = next, balloons = state.balloons + pickups))
         }
     }
 
@@ -425,7 +457,7 @@ class EventStream(
         event: Event? = null,
     ) {
         // Persist the transition under the same mutex even if all station tabs are closed.
-        if (!state.hasStarted && next.hasStarted) inflation?.contestStarted()
+        if (!state.hasStarted && next.hasStarted) counter?.contestStarted()
         state = next
         eventFlow.emit(state to event)
     }
@@ -462,7 +494,7 @@ class EventStream(
         if (owner != null && batchId != storedBatch) balloonRepository.setReservedBatch(this, owner, batchId)
         val login = delivery?.get(VOLUNTEER.LOGIN)
         val pickupId =
-            if (inflation != null && !delivered && !isFTS && login != null && trackedColor != null) {
+            if (counter != null && !delivered && !isFTS && login != null && trackedColor != null) {
                 state.balloons[runId]?.takeIf { it.takenBy == login }?.pickupId ?: UUID.randomUUID().toString()
             } else {
                 null
@@ -475,6 +507,8 @@ class EventStream(
         )
     }
 }
+
+private val logger by getLogger()
 
 data class ClientMessage(
     val state: State? = null,

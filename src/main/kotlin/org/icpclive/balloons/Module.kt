@@ -31,6 +31,8 @@ import org.icpclive.balloons.auth.CredentialValidator
 import org.icpclive.balloons.auth.WebSocketAuthenticator
 import org.icpclive.balloons.auth.authController
 import org.icpclive.balloons.auth.installJwt
+import org.icpclive.balloons.counter.CounterRepository
+import org.icpclive.balloons.counter.counterController
 import org.icpclive.balloons.db.DatabaseModule
 import org.icpclive.balloons.event.CdsRest
 import org.icpclive.balloons.event.DemoReplay
@@ -41,6 +43,7 @@ import org.icpclive.balloons.inflation.InflationAccess
 import org.icpclive.balloons.inflation.InflationPalette
 import org.icpclive.balloons.inflation.inflationController
 import org.icpclive.cds.ContestUpdate
+import org.icpclive.counter.contract.CounterConfig
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 
@@ -49,13 +52,23 @@ fun Application.balloonsModule(
     cds: Flow<ContestUpdate>,
     lang: Language,
     disableRegistration: Boolean,
-    inflationAccess: InflationAccess,
+    counter: CounterConfig? = null,
     palette: InflationPalette = InflationPalette.load(),
     seats: List<Seat> = emptyList(),
     demoReplay: DemoReplay? = null,
     rest: CdsRest? = null,
+    syncToken: String? = System.getenv("COUNTER_SYNC_TOKEN"),
 ) {
     val (_, secretKeyRepository, volunteerRepository) = database
+    if (counter != null) require(!syncToken.isNullOrBlank()) { "Set COUNTER_SYNC_TOKEN to enable Counter synchronization" }
+    // An external session takes precedence, even if the old operator list remains on disk.
+    val access = if (counter == null) InflationAccess.load(database.config.path.toAbsolutePath().parent) else InflationAccess()
+    val inventory =
+        if (counter != null || access.enabled) {
+            CounterRepository(database.config, counter?.sessionId, palette, demoReplay != null)
+        } else {
+            null
+        }
     val eventStream =
         EventStream(
             database.balloonRepository,
@@ -63,9 +76,7 @@ fun Application.balloonsModule(
             seats,
             rest,
             demoReplay,
-            database.inflationRepository.takeIf {
-                inflationAccess.enabled
-            },
+            inventory,
             palette,
         )
 
@@ -109,10 +120,14 @@ fun Application.balloonsModule(
     launch { eventStream.consumeCds() }
 
     routing {
-        inflationController(database.inflationRepository, eventStream, palette, inflationAccess)
+        if (counter != null) {
+            counterController(eventStream, checkNotNull(syncToken))
+        } else {
+            inflationController(eventStream, access)
+        }
         adminController(volunteerRepository)
         authController(secretKeyRepository, volunteerRepository, disableRegistration)
-        contestController(eventStream, webSocketAuthenticator, lang, disableRegistration, inflationAccess, palette)
+        contestController(eventStream, webSocketAuthenticator, lang, disableRegistration, palette, access, counter?.counterUrl)
         route("/") {
             install(CachingHeaders) {
                 options { call, _ ->

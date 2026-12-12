@@ -38,6 +38,7 @@ data class UserInfo(
     val canAccess: Boolean? = null,
     val canManage: Boolean? = null,
     val canInflate: Boolean = false,
+    val counterUrl: String? = null,
     val deliveryPalette: List<PaletteColor>? = null,
     val language: Language,
     val demoReplay: Boolean = false,
@@ -92,8 +93,9 @@ fun Route.contestController(
     webSocketAuthenticator: WebSocketAuthenticator,
     lang: Language,
     disableRegistration: Boolean,
-    inflationAccess: InflationAccess,
     palette: InflationPalette,
+    inflationAccess: InflationAccess,
+    counterUrl: String?,
 ) {
     authenticate(optional = true) {
         get("/api/info") {
@@ -110,6 +112,7 @@ fun Route.contestController(
                         canAccess = volunteer.canAccess,
                         canManage = volunteer.canManage,
                         canInflate = inflationAccess.allows(volunteer),
+                        counterUrl = counterUrl.takeIf { volunteer.canAccess == true },
                         deliveryPalette = if (canViewMap) palette.colors.values.toList() else null,
                         language = lang,
                         demoReplay = eventStream.demoReplay != null && volunteer.canAccess == true,
@@ -133,7 +136,7 @@ fun Route.contestController(
         }
         post("/api/balloons/loss") {
             val user = call.principal<VolunteerPrincipal>()!!.volunteer
-            if (user.canAccess != true || !inflationAccess.enabled) return@post call.respond(HttpStatusCode.Forbidden)
+            if (user.canAccess != true || !eventStream.counterEnabled) return@post call.respond(HttpStatusCode.Forbidden)
             val loss = call.receive<LossRequest>()
             val ok = eventStream.reportLoss(loss.runId, loss.pickupId, user.id!!)
             call.respond(if (ok) HttpStatusCode.NoContent else HttpStatusCode.Conflict)

@@ -10,12 +10,12 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import org.icpclive.balloons.auth.VolunteerPrincipal
 import org.icpclive.balloons.event.EventStream
+import org.icpclive.counter.InflationCommand
+import org.icpclive.counter.StationConflict
 import java.util.UUID
 
 fun Route.inflationController(
-    repository: InflationRepository,
     stream: EventStream,
-    palette: InflationPalette,
     access: InflationAccess,
 ) {
     authenticate {
@@ -25,7 +25,7 @@ fun Route.inflationController(
             try {
                 val station = UUID.fromString(call.parameters["station"]).toString()
                 val command = call.receive<InflationCommand>()
-                call.respond(stream.withContestState { state -> repository.apply(station, command, palette) { state } })
+                call.respond(stream.inflation(station, command))
             } catch (_: StationConflict) {
                 call.respond(HttpStatusCode.Conflict)
             } catch (_: ContentTransformationException) {

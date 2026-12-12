@@ -1,4 +1,4 @@
-#!/bin/env bash
+#!/usr/bin/env bash
 
 # Usage:
 #   start: balloons.sh
@@ -10,7 +10,7 @@
 #     ./balloons.sh reset-contest
 #     ./balloons.sh h2shell
 
-PORT=8081
+PORT=8001
 CONFIG_DIR=config
 CREDS_FILE=creds.json
 SELF_REGISTRATION=true
@@ -22,7 +22,7 @@ if [[ "$#" -eq 0 ]]; then
   fi
 fi
 
-java -jar balloons.jar \
+exec java -jar balloons.jar \
     ${EXTRA_ARGS-} \
     --config-directory=${CONFIG_DIR} \
     --creds=${CREDS_FILE} \

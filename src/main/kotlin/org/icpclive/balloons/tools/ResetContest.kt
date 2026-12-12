@@ -10,12 +10,13 @@ import kotlin.getValue
 
 object ResetContest : CliktCommand("reset-contest") {
     private val balloonRepository: BalloonRepository by requireObject("balloonRepository")
+    private val demoReplay: Boolean by requireObject("demoReplay")
 
     override fun help(context: Context) = "Delete all submissions and delivery status"
 
     override fun run() {
         runBlocking {
-            balloonRepository.truncate()
+            balloonRepository.truncate(replay = demoReplay)
             logger.info { "All balloons removed" }
         }
     }

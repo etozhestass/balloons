@@ -8,17 +8,21 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.icpclive.balloons.FakeCds
 import org.icpclive.balloons.TestDatabase
 import org.icpclive.balloons.admin.Role
+import org.icpclive.balloons.counter.CounterRepository
 import org.icpclive.balloons.inbox
-import org.icpclive.balloons.inflation.InflationCommand
 import org.icpclive.balloons.inflation.InflationPalette
 import org.icpclive.balloons.next
+import org.icpclive.cds.api.Color
 import org.icpclive.cds.api.Verdict
+import org.icpclive.counter.contract.SupplySnapshot
+import org.icpclive.counter.contract.SyncRequest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -41,7 +45,11 @@ class EventStreamTest {
         seats: List<Seat> = emptyList(),
     ) {
         val cds = FakeCds()
-        val stream = EventStream(db.module.balloonRepository, cds.flow, seats).also { scope.launch { it.consumeCds() } }
+        val colors = MutableStateFlow<Map<String, Color?>>(emptyMap())
+        val stream =
+            EventStream(db.module.balloonRepository, cds.flow.withProblemColors(colors), seats).also {
+                scope.launch { it.consumeCds() }
+            }
 
         fun inbox() = stream.inbox(scope)
 
@@ -307,22 +315,23 @@ class EventStreamTest {
     fun `a delivered physical balloon stays spent after a rejudge and before runs reload`() =
         streamTest(listOf(Seat("B2", 0.0, 0.0, "spb"))) {
             val runner = db.addVolunteer("runner")
-            val inventory = db.module.inflationRepository
             val palette = InflationPalette.load()
+            val inventory = CounterRepository(db.module.config, "live", palette)
             val red = assertNotNull(palette.key("#ff0000"))
             cds.contest(firstTeamHall = "spb")
             cds.run("first", "t2", "A")
             cds.run("issued", "t1", "A")
             awaitBalloons("first" to true, "issued" to false)
-            inventory.apply("desk", InflationCommand("stock", color = red, quantity = 1, expected = 0), palette, stream::snapshot)
+            val snapshot = SupplySnapshot(1, mapOf(red to 1L), emptyMap())
+            inventory.sync(stream.snapshot(), null, SyncRequest("live", palette.version, snapshot = snapshot))
             assertTrue(stream.takeBatch(1, "spb", runner, "runner"))
             val id = assertNotNull(snapshot().balloons.getValue("issued").batchId)
             assertTrue(stream.deliverBatch(id, runner, "runner"))
             cds.run("issued", "t1", "A", Verdict.WrongAnswer)
             awaitBalloons("first" to true)
-            assertEquals(0L, inventory.deliveryStock(stream.snapshot(), palette).free[red])
+            assertEquals(0L, inventory.deliveryStock(stream.snapshot()).free[red])
             val beforeReload = State(Contest("", emptyList(), emptyList()), emptyMap())
-            assertEquals(0L, inventory.deliveryStock(beforeReload, palette).free[red])
+            assertEquals(0L, inventory.deliveryStock(beforeReload).free[red])
         }
 
     @Test
@@ -352,11 +361,12 @@ class EventStreamTest {
     fun `duplicate picker follows CDS color corrections while reports keep their physical color`() =
         streamTest {
             val messages = startedInbox()
-            stream.updateColors(mapOf("B" to "#123456"))
+            colors.value = mapOf("B" to Color.normalize("#123456"))
             val updated = (messages.next().event as ContestUpdated).contest
             assertEquals(listOf("B"), updated.balloonColors.single { it.hex == "#123456" }.problems)
             assertEquals(DuplicateResult(1, 0), stream.reportDuplicates("t1", listOf("#123456"), "alice"))
-            stream.updateColors(mapOf("B" to "#fe0000"))
+            colors.value = mapOf("B" to Color.normalize("#fe0000"))
+            while (messages.next().event !is ContestUpdated) { /* Wait past the duplicate report. */ }
             val current = snapshot()
             assertEquals(listOf("A", "B"), current.contest.balloonColors.single { it.hex == "#94161b" }.problems)
             assertEquals("#123456", current.duplicates.single().color)

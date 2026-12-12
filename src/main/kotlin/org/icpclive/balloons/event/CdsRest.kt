@@ -6,9 +6,19 @@ import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import org.icpclive.cds.ContestUpdate
+import org.icpclive.cds.InfoUpdate
 import org.icpclive.cds.api.Color
+import org.icpclive.cds.api.ContestInfo
+import org.icpclive.cds.api.InefficientContestInfoApi
 import org.icpclive.cds.ktor.NetworkSettings
 import org.icpclive.cds.ktor.createHttpClient
 import org.icpclive.cds.ktor.setupAuth
@@ -32,6 +42,32 @@ internal data class TeamProblem(
 )
 
 internal val Balloon.teamProblem get() = TeamProblem(teamId, problemId)
+
+/**
+ * Apply CLICS corrections before local advanced.json overrides. A problem with no RGB
+ * explicitly clears a stale feed color. A failed poll leaves the last good result alone.
+ */
+@OptIn(InefficientContestInfoApi::class)
+internal fun Flow<ContestUpdate>.withProblemColors(colors: StateFlow<Map<String, Color?>>): Flow<ContestUpdate> =
+    flow {
+        var feed: ContestInfo? = null
+        // Merge rather than combine so consecutive submissions are never conflated.
+        merge(this@withProblemColors, colors.map { null }).collect { event ->
+            if (event != null && event !is InfoUpdate) {
+                emit(event)
+                return@collect
+            }
+            if (event is InfoUpdate) feed = event.newInfo
+            val info = feed ?: return@collect
+            val latest = colors.value
+            val problems =
+                info.problemList.map { problem ->
+                    val id = problem.id.value
+                    if (id in latest) problem.copy(color = latest[id]) else problem
+                }
+            emit(InfoUpdate(info.copy(problemList = problems)))
+        }
+    }
 
 /** Read the same contest and use the same credentials as the configured event feed. */
 class CdsRest private constructor(
@@ -59,7 +95,9 @@ class CdsRest private constructor(
         }
     }
 
-    internal fun updates() = liveClicsUpdates(base.subDir(feed.eventFeedName), network, json)
+    internal val colors = MutableStateFlow<Map<String, Color?>>(emptyMap())
+
+    internal fun updates() = liveClicsUpdates(base.subDir(feed.eventFeedName), network, json).withProblemColors(colors)
 
     internal suspend fun poll(stream: EventStream) {
         network.createHttpClient { expectSuccess = true }.use { client ->
@@ -67,7 +105,7 @@ class CdsRest private constructor(
                 launch {
                     pollEveryFiveSeconds("problems") {
                         val problems = client.list<ClicsProblem>("problems")
-                        stream.updateColors(problems.mapNotNull { p -> p.rgb?.let(Color::normalize)?.let { p.id to it.value } }.toMap())
+                        colors.value = problems.associate { it.id to it.rgb?.let(Color::normalize) }
                     }
                 }
                 launch { pollEveryFiveSeconds("awards") { refreshAwards(client, stream) } }

@@ -51,19 +51,29 @@ function AppContent() {
   const fetchInfo = useCallback(async () => {
     try {
       const response = await fetch(backendUrls.getInfo(), {
+        cache: 'no-store',
         headers: token
           ? {
               Authorization: `Bearer ${token}`,
             }
           : undefined,
       });
+      if (token && response.status === 401) {
+        // A previous contest can leave a token signed by another database.
+        // Changing the token re-fetches the public registration settings.
+        const current = localStorage.getItem('token');
+        if (current === token) setTokenWithStorage(null);
+        else setToken(current);
+        return;
+      }
+      if (!response.ok) throw new Error(`Failed to load account information (HTTP ${response.status})`);
       const data = await response.json() as Info;
       setInfo({ ...data, status: 'success' });
     } catch (exc) {
       console.error('Error fetching info:', exc);
       setInfo(prevInfo => ({ ...prevInfo, status: 'error' }));
     }
-  }, [token]);
+  }, [token, setTokenWithStorage]);
 
   useEffect(() => {
     void fetchInfo();

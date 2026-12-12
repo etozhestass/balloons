@@ -11,6 +11,7 @@ export interface Info {
   login?: string
   canAccess?: boolean
   canInflate?: boolean
+  counterUrl?: string | null
   canManage?: boolean
   deliveryPalette?: PaletteColor[] | null
   status: string

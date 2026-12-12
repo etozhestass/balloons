@@ -4,4 +4,4 @@ plugins {
 
 rootProject.name = "balloons"
 
-include(":frontend")
+include(":frontend", ":counter-contract", ":counter-core", ":counter", ":counter:frontend")

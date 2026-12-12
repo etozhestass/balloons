@@ -37,6 +37,7 @@ out/
 .vscode/
 
 /config/
+/counter/config/
 
 *.mv.db
 *.trace.db

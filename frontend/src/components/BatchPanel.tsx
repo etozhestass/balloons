@@ -43,7 +43,7 @@ function orderedStops(stops: Stop[], rowPriorities: Contest['rowPriorities']) {
 }
 
 export default function BatchPanel({ contest, hall, infoHolder }: { contest: Contest, hall: string, infoHolder: InfoHolder }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const ws = useWebSocket();
   const balloons = useSelector((s: RootState) => s.balloons.items);
   const { teamMap, problemsMap } = useContestMaps(contest);
@@ -63,6 +63,7 @@ export default function BatchPanel({ contest, hall, infoHolder }: { contest: Con
 
   const seatByPlace = new Map(seats.map(seat => [seat.place, seat]));
   const available = availability?.count ?? 0;
+  const sync = hall === 'spb' ? availability?.sync : null;
   const availabilityLabel = availability === undefined
     ? t('common.loading')
     : availability === null
@@ -165,6 +166,14 @@ export default function BatchPanel({ contest, hall, infoHolder }: { contest: Con
         <h2 id="batch-heading">{t(batchId ? 'batch.route' : 'batch.takeTitle')}</h2>
         <span className="batch-total">{batchId ? t('batch.inHand', { n: mine.length }) : availabilityLabel}</span>
       </div>
+      {sync && ['waiting', 'offline', 'conflict'].includes(sync.status) && (
+        <p role="status" className="batch-sync-warning">
+          {t(`batch.counter.${sync.status}`)}
+          {sync.lastSyncMs != null && (
+            <span>{t('batch.counter.lastSync', { time: new Date(sync.lastSyncMs).toLocaleString(i18n.language) })}</span>
+          )}
+        </p>
+      )}
       {!batchId && picker}
       <div className="batch-map-head">
         <h3>

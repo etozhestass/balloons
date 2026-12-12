@@ -10,7 +10,7 @@ REM     balloons.bat volunteer delete login
 REM     balloons.bat reset-contest
 REM     balloons.bat h2shell
 
-SET PORT=8081
+SET PORT=8001
 SET CONFIG_DIR=config
 SET CREDS_FILE=creds.json
 SET SELF_REGISTRATION=true

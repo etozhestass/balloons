@@ -35,7 +35,6 @@ import org.icpclive.balloons.db.databaseModule
 import org.icpclive.balloons.event.ClientMessage
 import org.icpclive.balloons.event.DemoReplay
 import org.icpclive.balloons.event.EventStream
-import org.icpclive.balloons.inflation.InflationAccess
 import org.icpclive.cds.ContestUpdate
 import org.icpclive.cds.InfoUpdate
 import org.icpclive.cds.RunUpdate
@@ -51,6 +50,7 @@ import org.icpclive.cds.api.Verdict
 import org.icpclive.cds.api.toProblemId
 import org.icpclive.cds.api.toRunId
 import org.icpclive.cds.api.toTeamId
+import org.icpclive.counter.contract.CounterConfig
 import java.nio.file.Path
 import java.sql.Statement
 import kotlin.time.Clock
@@ -59,6 +59,7 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
+const val SYNC_TOKEN = "counter-test-secret"
 const val PASSWORD = "secret1"
 
 // Use bcrypt cost 4 to make the tests faster.
@@ -244,8 +245,9 @@ fun apiTest(
             cds.flow,
             Language.EN,
             disableRegistration,
-            InflationAccess.load(directory),
+            CounterConfig.load(directory),
             demoReplay = demoReplay,
+            syncToken = SYNC_TOKEN,
         )
     }
     Api(createClient { install(WebSockets) }, db, cds).block()

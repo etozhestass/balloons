@@ -36,6 +36,7 @@ junit-launcher = { module = "org.junit.platform:junit-platform-launcher" }
 
 h2 = { module = "com.h2database:h2", version.ref = "h2" }
 
+jooq-core = { module = "org.jooq:jooq", version.ref = "jooq" }
 jooq-kotlin = { module = "org.jooq:jooq-kotlin", version.ref = "jooq" }
 jooq-kotlin-coroutines = { module = "org.jooq:jooq-kotlin-coroutines", version.ref = "jooq" }
 

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import type { SyncStatus } from '@counter/sync';
 import { useWebSocket } from '../contexts/WebSocketContext';
 
 interface Availability {
   hall: string
   count: number
+  sync?: SyncStatus | null
 }
 
 export function useBatchAvailability(token: string | null, hall: string | null) {

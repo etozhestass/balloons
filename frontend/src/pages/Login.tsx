@@ -1,5 +1,5 @@
 import { useState, FormEvent } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { InfoHolder } from '../types';
 import backendUrls from '../util/backendUrls';
 import { useTranslation } from 'react-i18next';
@@ -88,6 +88,9 @@ const Login = ({ infoHolder }: { infoHolder: InfoHolder }) => {
           {isLoading ? t('common.loading') : t('auth.loginButton')}
         </button>
       </form>
+      {infoHolder.info.canRegister && (
+        <p><Link to="/register">{t('auth.registerButton')}</Link></p>
+      )}
     </main>
   );
 };

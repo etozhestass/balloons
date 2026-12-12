@@ -17,6 +17,7 @@ const NavLink = ({ to, children }: { to: string, children: React.ReactNode }) =>
 const Navbar = ({ infoHolder }: { infoHolder: InfoHolder }) => {
   const location = useLocation();
   const { t } = useTranslation();
+  const counterUrl = infoHolder.info.counterUrl?.trim();
 
   return (
     <nav className="navbar navbar-expand-lg navbar-light bg-light">
@@ -33,7 +34,9 @@ const Navbar = ({ infoHolder }: { infoHolder: InfoHolder }) => {
                 <>
                   {['/', '/delivered', '/standings', '/delivery-map'].includes(location.pathname) && <HallSelector />}
                   <NavLink to="/">{t('navigation.queue')}</NavLink>
-                  {infoHolder.info.canInflate && <NavLink to="/inflation">{t('inflation.title')}</NavLink>}
+                  {infoHolder.info.canInflate
+                    ? <NavLink to="/inflation">{t('inflation.title')}</NavLink>
+                    : counterUrl && <a href={counterUrl} target="_blank" rel="noopener noreferrer">Counter</a>}
                   <NavLink to="/delivered">{t('navigation.delivered')}</NavLink>
                   {infoHolder.info.canManage && <NavLink to="/delivery-map">{t('navigation.deliveryMap')}</NavLink>}
                   <NavLink to="/standings">{t('navigation.standings')}</NavLink>

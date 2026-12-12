@@ -2,8 +2,9 @@ package org.icpclive.balloons.event
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import org.icpclive.balloons.inflation.DeliveryStock
-import org.icpclive.balloons.inflation.INFLATION_HALL
+import org.icpclive.balloons.counter.DeliveryStock
+import org.icpclive.balloons.counter.INFLATION_HALL
+import org.icpclive.counter.contract.SyncStatus
 import java.nio.file.Path
 import kotlin.io.path.notExists
 import kotlin.io.path.readText
@@ -97,6 +98,7 @@ private val byTime = compareBy<Candidate>({ it.balloon.time }, { it.balloon.runI
 data class BatchAvailability(
     val hall: String,
     val count: Int,
+    val sync: SyncStatus? = null,
 )
 
 internal fun String?.isSpecificHall(): Boolean = !isNullOrBlank() && trim().lowercase() !in setOf("all", "all halls", "null", "*")
@@ -152,7 +154,7 @@ fun State.batchAvailability(
 ): BatchAvailability {
     if (!hall.isSpecificHall()) return BatchAvailability(hall, 0)
     val pool = BatchCandidates(this, hall, stock)
-    return BatchAvailability(pool.hall, pool.available.capacity(pool.hallStock?.free))
+    return BatchAvailability(pool.hall, pool.available.capacity(pool.hallStock?.free), pool.hallStock?.sync)
 }
 
 private fun List<Candidate>.batchStart(

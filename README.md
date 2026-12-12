@@ -1,5 +1,7 @@
 # Balloons Manager
 
+Balloons serves delivery on port 8001. The optional [Counter](#counter) application runs inflation stations on port 8002 and can start before Balloons or CDS. [Инструкция по запуску на русском](COUNTER.md).
+
 ## Requirements
 
 * Java 21
@@ -118,19 +120,16 @@ pnpm run dev
 It will start at port 5173. To avoid CORS-tricks, it proxies `/api/` to `http://localhost:8001`. If backend is located somewhere else,
 set `BACKEND_URL` environment variable. See [vite.config.ts](frontend/vite.config.ts) for details.
 
+For Counter, run `pnpm run dev` in `counter/frontend`. Its Vite server listens on port 5174 and proxies `/api` to port 8002. Each browser talks only to its own backend.
+
 ### Build
 
-This task should do the trick.
-
 ```bash
-gradle shadowJar
+./gradlew test lintKotlin
+./gradlew shadowJar release
 ```
 
-ZIP archive is generated using
-
-```bash
-gradle release
-```
+This builds two self-contained JARs and ZIPs under `build/{libs,artifacts}` and `counter/build/{libs,artifacts}`. Use `:counter:shadowJar :counter:release` to build only Counter, or `:shadowJar :release` for Balloons. Both include the palette and REST types from `counter-contract`, the station logic from `counter-core` and the station UI from `counter/frontend`. The Counter build has no CDS dependency.
 
 ### Translation Guide
 
@@ -152,7 +151,6 @@ All of this wouldn't work without [ICPC Live tools](https://github.com/icpc/live
 ## TODO
 
 - [ ] Store time of run and delivery and show it in interface
-- [ ] Tests
 
 ## Seating and batch delivery
 
@@ -196,7 +194,7 @@ The picker infers segments and aisles from all table coordinates in each hall. A
 
 Adding to a batch continues from its oldest undelivered mapped stop in the target hall. In halls without an inflation counter, the server minimizes the largest straight-line distance to the tables already selected within each route preference. Ties favor the most frequent matching balloon color, then the oldest submission. Teams without coordinates still appear in the manual queue.
 
-When an inflation operator is configured, the St Petersburg (`spb`) picker counts ready balloons by physical color. Ready stock is the opening stock plus confirmed production, less recorded losses and balloons volunteers are carrying or have delivered. Taking a balloon manually also uses one unit. Returning it frees that unit. A partial inflation batch contributes the quantity confirmed by the operator.
+When either Counter mode is enabled, the St Petersburg (`spb`) picker counts ready balloons by physical color. Ready stock is the opening stock plus confirmed production, less recorded losses and balloons volunteers are carrying or have delivered. Taking a balloon manually also uses one unit. Returning it frees that unit. A partial inflation batch contributes the quantity confirmed by the operator.
 
 The picker chooses rows using the number of requests their ready stock can fill. Within a row it takes the color with the largest remaining stock first. Ties favor colors being inflated, followed by the earliest eligible color in any running station's queue, then distance and submission time. When a color runs out, the picker skips it and continues along the route. If three balloons are ready for a request of five, the volunteer receives three and can add more after the next inflation batch.
 
@@ -206,27 +204,61 @@ The volunteer sees stops in visiting order, starting at the oldest submission an
 
 Managers can open **Delivery map** (`/delivery-map`) to check deliveries by hall and table. Each dot represents one confirmed delivery, including first-to-solve balloons. Select a table to see counts by physical color and the corresponding problem letters. Striped dots mark balloons without a color. Deliveries to tables without coordinates appear below the plan. The map updates live and has no delivery controls.
 
-## Inflation station
+## Counter
 
-List the operators in `inflation.json` in the config directory passed to `-c`, then restart the server. The demo allows two logins.
+Choose one inventory for the round.
 
-```json
-{ "operatorLogins": ["operator", "operator2"] }
+| Balloons configuration | Operator access | SPB pickup |
+|---|---|---|
+| `counter.json` | Separate Counter server and its own logins | Last accepted stock |
+| Only `inflation.json` with operator logins | **Inflation** or `/inflation` in Balloons | Built-in stock |
+| Neither, or an empty operator list alone | No station in Balloons | Unrestricted |
+
+### Built-in station
+
+Keep your existing `inflation.json` or edit the [bundled file](release-archive/config/inflation.json), for example `{"operatorLogins":["operator","operator2"]}`. Create and approve these accounts as Balloons volunteers. The legacy single `operatorLogin` is also supported. Stations, opening stock, losses, active batches and targets stay in the Balloons database. No sync token or second process is required. Preparation is available when Balloons is running, even before the feed loads.
+
+### Separate server
+
+Run one Counter server for all stations. Each server has its own H2 database and logins. A new Counter can prepare stock before Balloons starts. A configured `counter.json` takes precedence over the embedded operator list, so only one inventory supplies Delivery. In Balloons, an optional `counterUrl` such as `https://counter.example.org` adds a link for approved users. Use an address reachable from their browsers. The link does not forward credentials.
+
+To link them, copy the appropriate example into each application's configuration directory as `counter.json`. Use the same unique `sessionId` for this round. Set the same random `COUNTER_SYNC_TOKEN` environment variable in both processes. Generate it once, for example with `openssl rand -hex 32`. Use HTTPS when connecting over an untrusted network.
+
+| Application | Example configuration |
+|---|---|
+| [Counter](counter/release-archive/examples/counter.json) | `{"sessionId":"spb-practice","balloonsUrl":"http://127.0.0.1:8001"}` |
+| [Balloons](release-archive/examples/counter.json) | `{"sessionId":"spb-practice"}` |
+
+Create operator accounts locally and start Counter. The ZIP also includes `counter.sh` and `counter.bat` for the default `config` directory.
+
+```bash
+java -jar counter.jar -c config operator create LOGIN PASSWORD
+java -jar counter.jar -c config --lang en
 ```
 
-Only approved accounts with an exact, case-sensitive login match can see the **Inflation** tab, open `/inflation`, and use the station API. The server reads the legacy `operatorLogin` field when `operatorLogins` is absent. A missing file, an empty list or a list of blank logins disables station access.
+Use `operator update LOGIN --new-password=PASSWORD` or `operator delete LOGIN` to manage access. Both invalidate existing sessions. Open [Counter](http://localhost:8002/) on separate devices or browser profiles. Each profile remembers its numbered station for that address. New stations start paused. In **Settings**, enter the shared SPB opening stock once. Count only balloons already inflated before you began using Counter.
 
-Sign in on separate devices or browser profiles. Each profile remembers its own numbered station across reloads. New stations start paused. In **Settings**, enter the shared St Petersburg opening stock by color once. Count only balloons already inflated before you began using the counter. Confirmed batches add to this stock automatically.
+### Synchronization and recovery
+
+The Counter server calls `POST /api/internal/v1/counter/sync` on Balloons with its Bearer token every two seconds and after stock changes, even when no browser is open. An initial handshake identifies the replay generation. Each subsequent snapshot publishes absolute quantities by physical color (opening stock plus confirmed production minus station losses) and queue priorities. Balloons returns the accepted revision, sorted pending solve times, uncolored demand, amounts issued, losses in transit and contest status. See the [wire types](counter-contract/src/main/kotlin/org/icpclive/counter/contract/Sync.kt).
+
+Balloons subtracts carried and delivered balloons and transit losses locally. Automatic SPB pickup waits for the first snapshot. Manual pickup can overdraw a color. FTS and other halls do not spend SPB stock. The picker counts eligible requests, so it can show zero while there is stock but no demand.
+
+After six seconds without a successful exchange, Balloons continues from the last saved quantities. Counter keeps preparing and accepting production but stops assigning stale live requests. Decreases to published stock need approval under the same lock as delivery. If a reply is lost, Counter retries the saved operation ID until the decision is known. Check the displayed status before repeating a correction. Session, mode, generation and palette mismatches are rejected.
+
+Restart with the same configuration to resume a contest. To start another round, stop both servers, use a fresh Counter directory and set a new session ID in both configs. Use a new Balloons directory or run `reset-contest` on Balloons to retire its previous session and keep volunteers. This never resets a live Counter database.
+
+**Switching modes.** Switch between rounds. Back up the original database, create operators in the chosen application and enter the available physical stock once. No production or logins are imported between the two databases. A live Balloons `reset-contest` also clears its built-in stations, opening stock and plan.
 
 ### Preparing balloons on demand
 
-1. Open **Inflation → Preparation** on either station. Operators can start, edit or end a plan at any time, including while the contest feed is loading and after the contest starts. No extra configuration is needed.
+1. Open **Preparation** in Counter on either station. Operators can start, edit or end a plan at any time, including while the contest feed is loading and after the contest starts. No extra configuration is needed.
 2. Set the target for each color, leave unused colors blank and click **Start preparation**. If you want 50 red balloons and 10 are available, the stations will share 40. The first station starts automatically. Press **Resume** on the second station if it is paused.
 3. **Preparation** shows the shared plan. Each color starts with the stock available when that color joins the plan. Confirmed batches add to the count and losses can reopen a completed target. A pickup reduces the free stock shown in **Queue** but keeps the progress already made. Edits preserve this progress. Ending a plan and starting a new one counts the current free stock again.
 4. Each free station takes unassigned team requests first, then continues preparation. Team batches count toward a matching target. If three red balloons are needed for teams and ten are still needed for the plan, the next assignments are three for the teams and seven for preparation. A larger plan for another color cannot delay those three. Assignments already in hand stay with their operators. If a team needs that color, use **Partial batch** to make the first balloons available immediately.
 5. Click **End preparation** to stop planned assignments for everyone. The contest start event and the first solve leave the plan in place. On the original station, confirm the full or partial batch in hand, or choose **Release batch** if nothing was inflated. Unfinished batches remain reserved until resolved. Live requests continue after preparation ends.
 
-Restarting the server preserves the plan, progress and current batches. A fresh database or a contest reset clears the plan. A replay restart also clears the plan.
+Restarting the server preserves the plan, progress and current batches. A fresh database, a demo replay reset or a built-in contest reset starts with a blank plan.
 
 ### Live assignments
 
@@ -238,14 +270,21 @@ The server assigns one color at a time. It compares ordinary solves still waitin
 
 **Loss in transit.** The carrier confirms **Lost** on the specific regular SPB balloon in their personal list. This writes off the original color and reopens the request in a single transaction. The other balloons stay with the carrier. Use **Return** only for intact balloons. A loss already reported by the carrier must not be entered again at the station. FTS and other halls have no SPB stock deduction.
 
-The bundled [physical palette](src/main/resources/inflation-colors.json) names the camera colors and maps contest RGB aliases to the same stock. The bundle includes all 15 physical colors and the corresponding contest HEX aliases. An optional `inflation-colors.json` next to `settings.json` replaces this list on restart. If you have an older override, merge its custom entries with the new aliases before starting the contest. A valid unlisted RGB value keeps separate stock, appears as **Not in palette** with its HEX, and produces one warning per problem and shade. Missing and invalid colors wait for assignment. The opening stock should reflect balloons physically available for ordinary deliveries before the contest starts.
+The bundled [physical palette](counter-contract/src/main/resources/inflation-colors.json) names the camera colors and maps contest RGB aliases to the same stock. The bundle includes all 15 physical colors and the corresponding contest HEX aliases. To override it, place the same `inflation-colors.json` in both config directories before starting the round. If you have an older override, merge its custom entries with the new aliases before starting the contest. A valid unlisted RGB value keeps separate stock, appears as **Not in palette** with its HEX, and produces one warning per problem and shade. Regular SPB requests with missing or invalid RGB values appear under **Awaiting color**. They keep their solve times and become eligible for automatic assignment once a valid color arrives. A successful CLICS problems refresh can also clear an earlier color. Explicit local color overrides still apply. Existing batches stay with their operators. Manual pickup is allowed before a color is known and is charged to the first known physical color. Later color changes only affect pending requests. The opening stock should reflect balloons physically available for ordinary deliveries before the contest starts.
 
-For future CV integration, each batch has a stable ID, station, color, UTC start/end times and planned/confirmed counts. The station has an optional camera station ID. The separate observation table accepts the camera's event UUID, station ID, observation time, nullable color and an optional batch reference. A future adapter can deduplicate by UUID and resolve the station, capture interval and palette before associating an observation. Production totals come exclusively from confirmed batches. Camera ingestion is outside this release. The existing `reset-contest` command also clears inflation data.
+For future CV integration, each batch has a stable ID, station, color, UTC start/end times and planned/confirmed counts. The station has an optional camera station ID. The separate observation table accepts the camera's event UUID, station ID, observation time, nullable color and an optional batch reference. A future adapter can deduplicate by UUID and resolve the station, capture interval and palette before associating an observation. Production totals come exclusively from confirmed batches. Camera ingestion is outside this release.
 
 ### Timed demo replay
 
 The [included demo](release-archive/examples/inflation-replay/replay.json) replays 6,064 solves at 728 tables in four halls. Inflation follows the 196 tables in `spb`. Delivery covers all four halls. Use its directory as `PATH` in the commands below. In a release ZIP, the directory is `examples/inflation-replay`.
 
-Run `java -jar balloons.jar -c PATH --demo-replay` to replay the timestamped solves from `PATH/replay.json`. The file uses the same JSON shape as the initial authenticated `/api/balloons` WebSocket snapshot, including contest problems, teams, seats and balloons. Each team's `displayName` and `hall` locate its table. The server scales the original contest times so the last solution arrives at 10:00. All connected delivery and inflation stations share the same clock.
+For a built-in demo, use the included `inflation.json` and `replay.json`, create a demo volunteer named `operator` and run Balloons with `--demo-replay`. For a two-server demo, put `replay.json` in the Balloons demo directory and set up the two `counter.json` files and the shared environment token as above. Pass `--demo-replay` to **both** applications, including account creation.
 
-The demo bar shows elapsed time and the number of released solves. **Restart replay** starts the clock at zero for everyone and clears assignments, delivery marks, losses and confirmed inflation from the prior run. Station identities, settings, pause state, opening stock and volunteer accounts persist. Each new server launch also starts a fresh run. Replay uses a separate `h2-replay` database. For a new demo, run `java -jar balloons.jar -c PATH --demo-replay volunteer create LOGIN PASSWORD` once for each login you need (`operator` and `operator2`).
+```bash
+java -jar counter.jar -c COUNTER_PATH --demo-replay operator create LOGIN PASSWORD
+java -jar balloons.jar -c PATH --demo-replay volunteer create LOGIN PASSWORD
+```
+
+Start `java -jar counter.jar -c COUNTER_PATH --demo-replay` and `java -jar balloons.jar -c PATH --demo-replay` in separate terminals. The replay uses the shape of the initial authenticated `/api/balloons` WebSocket snapshot. The last solution arrives at 10:00. The delivery demo bar shows elapsed time and released solves.
+
+**Restart replay** and each new Balloons demo launch start a new generation. On reconnection Counter clears the prior demo's plan, batches, losses and pending changes while preserving station identities, settings, pause state, opening stock and accounts. The demo databases `h2-replay` and `h2-counter-replay` are separate from live data.

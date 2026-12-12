@@ -1,6 +1,6 @@
 package org.icpclive.balloons.event
 
-import org.icpclive.balloons.inflation.DeliveryStock
+import org.icpclive.balloons.counter.DeliveryStock
 import org.junit.jupiter.api.Test
 import java.nio.file.Path
 import kotlin.test.assertEquals

@@ -14,6 +14,7 @@ fun TaskContainerScope.pnpmBuild(name: String, configure: PnpmTask.(Directory) -
     outputs.cacheIf { true }
     environment.set(mapOf("BUILD_PATH" to "build"))
     inputs.dir(layout.projectDirectory.dir("src"))
+    inputs.dir(rootProject.layout.projectDirectory.dir("counter/frontend/src"))
     inputs.file(layout.projectDirectory.file("index.html"))
     inputs.file(layout.projectDirectory.file("package.json"))
     inputs.file(layout.projectDirectory.file("pnpm-lock.yaml"))

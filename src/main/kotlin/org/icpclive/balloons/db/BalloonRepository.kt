@@ -5,22 +5,18 @@ import kotlinx.coroutines.future.await
 import kotlinx.coroutines.reactive.awaitFirstOrNull
 import kotlinx.coroutines.reactive.awaitSingle
 import kotlinx.coroutines.withContext
+import org.icpclive.balloons.counter.StockAtPickup
 import org.icpclive.balloons.db.tables.records.DuplicateReportRecord
 import org.icpclive.balloons.db.tables.references.BALLOON
+import org.icpclive.balloons.db.tables.references.COUNTER_RECEIPT
+import org.icpclive.balloons.db.tables.references.COUNTER_STATE
 import org.icpclive.balloons.db.tables.references.DUPLICATE_REPORT
-import org.icpclive.balloons.db.tables.references.INFLATION_BATCH
-import org.icpclive.balloons.db.tables.references.INFLATION_DEFERRAL
-import org.icpclive.balloons.db.tables.references.INFLATION_GUARD
-import org.icpclive.balloons.db.tables.references.INFLATION_LOSS
-import org.icpclive.balloons.db.tables.references.INFLATION_OBSERVATION
-import org.icpclive.balloons.db.tables.references.INFLATION_PLAN
-import org.icpclive.balloons.db.tables.references.INFLATION_STATION
-import org.icpclive.balloons.db.tables.references.INFLATION_STOCK
-import org.icpclive.balloons.db.tables.references.INFLATION_TARGET
+import org.icpclive.balloons.db.tables.references.RETIRED_COUNTER_SESSION
+import org.icpclive.balloons.db.tables.references.TRANSIT_LOSS
 import org.icpclive.balloons.db.tables.references.VOLUNTEER
 import org.icpclive.balloons.event.Balloon
 import org.icpclive.balloons.event.DuplicateReport
-import org.icpclive.balloons.inflation.StockAtPickup
+import org.icpclive.counter.StationEngine
 import org.jooq.DSLContext
 import org.jooq.Record
 import org.jooq.exception.IntegrityConstraintViolationException
@@ -97,6 +93,18 @@ class BalloonRepository(
         } catch (_: IntegrityConstraintViolationException) {
             false
         }
+
+    suspend fun assignMissingColor(
+        problemId: String,
+        color: String,
+    ): Set<String> =
+        jooq.update(BALLOON).set(BALLOON.STOCK_COLOR, color)
+            .where(
+                BALLOON.PROBLEM_ID.eq(problemId),
+                BALLOON.TRACK_STOCK.eq(true),
+                BALLOON.STOCK_COLOR.isNull,
+                BALLOON.VOLUNTEER_ID.isNotNull.or(BALLOON.DELIVERED.eq(true)),
+            ).returningResult(BALLOON.TEAM_ID).fetchAsync().await().mapTo(mutableSetOf()) { it.value1()!! }
 
     suspend fun rememberStockAtPickup(
         balloon: Balloon,
@@ -251,26 +259,24 @@ class BalloonRepository(
             }
         }
 
-    suspend fun truncate(keepStationSettings: Boolean = false) {
+    suspend fun truncate(replay: Boolean = false) {
         withContext(Dispatchers.IO) {
             DriverManager.getConnection(config.toJdbcUrl()).use { connection ->
                 DSL.using(connection).transaction { tx ->
                     val db = tx.dsl()
-                    db.selectFrom(INFLATION_GUARD).where(INFLATION_GUARD.ID.eq(1)).forUpdate().fetchSingle()
-                    db.deleteFrom(INFLATION_TARGET).execute()
-                    db.update(INFLATION_PLAN).set(INFLATION_PLAN.CONTEST_STARTED, false)
-                        .set(INFLATION_PLAN.REVISION, INFLATION_PLAN.REVISION.plus(1L)).execute()
-                    db.deleteFrom(INFLATION_LOSS).execute()
-                    db.deleteFrom(INFLATION_OBSERVATION).execute()
-                    db.deleteFrom(INFLATION_DEFERRAL).execute()
-                    db.deleteFrom(INFLATION_BATCH).execute()
-                    if (keepStationSettings) {
-                        db.update(INFLATION_STATION).set(INFLATION_STATION.COMPLETED, 0L)
-                            .setNull(INFLATION_STATION.UNDO_ID).setNull(INFLATION_STATION.LAST_COLOR).execute()
-                    } else {
-                        db.deleteFrom(INFLATION_STATION).execute()
-                        db.deleteFrom(INFLATION_STOCK).execute()
+                    val active = db.selectFrom(COUNTER_STATE).forUpdate().fetchOne()
+                    if (active != null) {
+                        if (replay) {
+                            db.update(COUNTER_STATE).setNull(COUNTER_STATE.SNAPSHOT).setNull(COUNTER_STATE.LAST_SYNC_MS)
+                                .set(COUNTER_STATE.CONTEST_STARTED, false).execute()
+                        } else {
+                            db.insertInto(RETIRED_COUNTER_SESSION).set(RETIRED_COUNTER_SESSION.SESSION_ID, active.sessionId).execute()
+                            db.deleteFrom(COUNTER_STATE).execute()
+                        }
                     }
+                    StationEngine.reset(db, keepSettings = replay)
+                    db.deleteFrom(COUNTER_RECEIPT).execute()
+                    db.deleteFrom(TRANSIT_LOSS).execute()
                     db.deleteFrom(DUPLICATE_REPORT).execute()
                     db.deleteFrom(BALLOON).execute()
                 }

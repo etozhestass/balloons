@@ -19,11 +19,14 @@ jobs:
         with:
           node-version: '24.22.2'
           cache: 'pnpm'
-          cache-dependency-path: 'frontend/pnpm-lock.yaml'
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            counter/frontend/pnpm-lock.yaml
 
       - name: Install dependencies
-        working-directory: ./frontend
-        run: pnpm install
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir counter/frontend install --frozen-lockfile
 
       - uses: actions/setup-java@v4
         with:
@@ -43,12 +46,22 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counter.jar
+          path: counter/build/libs/counter-*.jar
+          retention-days: 14
+          compression-level: 0
+
       - name: Lint backend
         run: ./gradlew --no-daemon -Pnpm.download=false lintKotlin
 
       - name: Lint frontend
-        working-directory: ./frontend
-        run: pnpm exec eslint .
+        run: |
+          pnpm --dir frontend exec eslint .
+          pnpm --dir counter/frontend exec eslint .
 
       - name: Test
-        run: ./gradlew --no-daemon -Pnpm.download=false test
+        run: |
+          node --test frontend/test/*.mjs counter/frontend/test/*.mjs
+          ./gradlew --no-daemon -Pnpm.download=false test

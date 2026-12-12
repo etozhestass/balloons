@@ -32,6 +32,8 @@ repositories {
 dependencies {
     jooqCodegen(libs.h2)
 
+    implementation(project(":counter-contract"))
+    implementation(project(":counter-core"))
     implementation(libs.bundles.ktor)
     implementation(libs.logback)
     implementation(libs.live.cds)
@@ -217,12 +219,14 @@ tasks {
         emptyJson("", "creds")
 
         from("release-archive")
+        from("COUNTER.md")
     }
 
     register<Zip>("release") {
         group = "release"
         dependsOn(balloonsArchive)
         from(balloonsArchive)
+        filesMatching("*.sh") { permissions { unix("755") } }
         archiveFileName = "balloons-${version}.zip"
         destinationDirectory = project.layout.buildDirectory.dir("artifacts")
 

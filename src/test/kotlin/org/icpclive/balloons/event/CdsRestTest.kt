@@ -67,7 +67,13 @@ class CdsRestTest {
                 """{"type":"clics","feeds":[{"source":"http://127.0.0.1:${api.server.address.port}/api","contestId":"practice"}]}""",
             )
             val rest = assertNotNull(CdsRest.from(CDSSettings.fromFile(settings) { null }))
-            stream = EventStream(db.module.balloonRepository, cds.flow, listOf(Seat("B2", 0.0, 0.0, "North")), rest)
+            stream =
+                EventStream(
+                    db.module.balloonRepository,
+                    cds.flow.withProblemColors(rest.colors),
+                    listOf(Seat("B2", 0.0, 0.0, "North")),
+                    rest,
+                )
             stream.subscribe(scope) { message -> state = message.state ?: message.event!!.applyTo(checkNotNull(state)) }
             scope.launch { stream.consumeCds() }
         }
@@ -88,6 +94,20 @@ class CdsRestTest {
                 coroutineContext.cancelChildren()
                 api.server.stop(0)
             }
+        }
+
+    @Test
+    fun `a successful problems refresh can clear and later restore a stale feed color`() =
+        withContest {
+            cds.contest()
+            until { state -> state.contest.problems.any { it.id == "A" && it.color == "#ff0000" } }
+            api.resources["problems"] = """[{"id":"A","ordinal":0,"label":"A","name":"Problem A"}]"""
+            until { state -> state.contest.problems.any { it.id == "A" && it.color == null } }
+            cds.contest("old feed")
+            val stale = until { it.contest.name == "old feed" }
+            assertNull(stale.contest.problems.single { it.id == "A" }.color)
+            api.resources["problems"] = """[{"id":"A","ordinal":0,"label":"A","name":"Problem A","rgb":"#ffff00"}]"""
+            until { state -> state.contest.problems.any { it.id == "A" && it.color == "#ffff00" } }
         }
 
     @Test

@@ -15,13 +15,13 @@ import org.icpclive.balloons.event.CdsRest
 import org.icpclive.balloons.event.DemoReplay
 import org.icpclive.balloons.event.loadSeating
 import org.icpclive.balloons.event.withClicsTuning
-import org.icpclive.balloons.inflation.InflationAccess
 import org.icpclive.balloons.inflation.InflationPalette
 import org.icpclive.balloons.tools.H2Shell
 import org.icpclive.balloons.tools.ResetContest
 import org.icpclive.balloons.tools.Volunteer
 import org.icpclive.cds.adapters.addComputedData
 import org.icpclive.cds.cli.CdsCommandLineOptions
+import org.icpclive.counter.contract.CounterConfig
 
 object Application : CliktCommand("balloons") {
     override val printHelpOnEmptyArgs = true
@@ -42,6 +42,7 @@ object Application : CliktCommand("balloons") {
         val database = databaseModule(databaseConfig)
         currentContext.findOrSetObject("volunteerRepository") { database.volunteerRepository }
         currentContext.findOrSetObject("balloonRepository") { database.balloonRepository }
+        currentContext.findOrSetObject("demoReplay") { balloonSettings.demoReplay }
 
         if (currentContext.invokedSubcommand != null) {
             // Don't run app for subcommands
@@ -59,7 +60,7 @@ object Application : CliktCommand("balloons") {
             }
         val seats = if (replay == null) loadSeating(cdsSettings.configDirectory.resolve("seating.json")) else emptyList()
         val palette = InflationPalette.load(cdsSettings.configDirectory.resolve("inflation-colors.json"))
-        val inflationAccess = InflationAccess.load(cdsSettings.configDirectory)
+        val counter = CounterConfig.load(cdsSettings.configDirectory)
 
         embeddedServer(
             Netty,
@@ -74,7 +75,7 @@ object Application : CliktCommand("balloons") {
                 cds,
                 balloonSettings.lang,
                 balloonSettings.disableRegistration,
-                inflationAccess,
+                counter,
                 palette,
                 seats,
                 replay,

@@ -3,7 +3,6 @@ package org.icpclive.balloons.db
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.newFixedThreadPoolContext
-import org.icpclive.balloons.inflation.InflationRepository
 import org.jooq.ExecutorProvider
 import org.jooq.SQLDialect
 import org.jooq.impl.DSL
@@ -13,7 +12,7 @@ data class DatabaseModule(
     val balloonRepository: BalloonRepository,
     val secretKeyRepository: SecretKeyRepository,
     val volunteerRepository: VolunteerRepository,
-    val inflationRepository: InflationRepository,
+    val config: DatabaseConfig,
 )
 
 @OptIn(DelicateCoroutinesApi::class)
@@ -29,5 +28,5 @@ fun databaseModule(databaseConfig: DatabaseConfig): DatabaseModule {
     val balloonRepository = BalloonRepository(jooq, databaseConfig)
     val secretKeyRepository = SecretKeyRepository(jooq)
     val volunteerRepository = VolunteerRepository(jooq)
-    return DatabaseModule(balloonRepository, secretKeyRepository, volunteerRepository, InflationRepository(databaseConfig))
+    return DatabaseModule(balloonRepository, secretKeyRepository, volunteerRepository, databaseConfig)
 }
